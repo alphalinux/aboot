@@ -19,6 +19,9 @@ in `doc/faq/srm.html`.
   default partition for `/etc/aboot.conf`, but this can also be overridden on
   the boot command line.
 - Run `make`. This produces the aboot image, `bootlx`.
+  When cross-compiling, set `CROSS_COMPILE` to your toolchain's prefix. The
+  tools are built for Alpha too; add `TOOLCC=gcc` to run them on the build
+  machine instead.
 
 ## Installing
 

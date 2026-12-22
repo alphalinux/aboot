@@ -10,12 +10,16 @@
 
 CROSS_COMPILE	?= alpha-unknown-linux-gnu-
 
+# For objstrip and b2c, which run during the build, and netabootwrap, which
+# wraps a kernel on the build machine.
 HOSTCC		?= gcc
-# b2c, netabootwrap, tools/ and sdisklabel/ are ordinary programs for the
-# machine doing the build.  Default to the flags the build was invoked with,
-# taken before the bootloader's freestanding and code-model flags are added
-# below.
-HOSTCFLAGS	:= $(if $(HOSTCFLAGS),$(HOSTCFLAGS),$(if $(CFLAGS),$(CFLAGS),-g -O2 -Wall))
+HOSTCFLAGS	?= -g -O2 -Wall
+
+# For the rest of tools/ and sdisklabel/, which run on the target. Use
+# TOOLCC=gcc for tools that run on the build machine. TOOLCFLAGS is saved
+# before the bootloader's flags are added to CFLAGS below.
+TOOLCC		?= $(CC)
+TOOLCFLAGS	:= $(if $(TOOLCFLAGS),$(TOOLCFLAGS),$(if $(CFLAGS),$(CFLAGS),-g -O2 -Wall))
 
 CC		= $(CROSS_COMPILE)gcc
 AS		= $(CROSS_COMPILE)as
@@ -159,11 +163,14 @@ distclean: clean
 lib/%:
 	make -C lib $* CPPFLAGS="$(CPPFLAGS)" TESTING="$(TESTING)"
 
+tools/objstrip:
+	make -C tools objstrip CPPFLAGS="$(CPPFLAGS)" CC="$(HOSTCC)" CFLAGS="$(HOSTCFLAGS)" LDFLAGS=
+
 tools/%:
-	make -C tools $* CPPFLAGS="$(CPPFLAGS)" CC="$(HOSTCC)" CFLAGS="$(HOSTCFLAGS)"
+	make -C tools $* CPPFLAGS="$(CPPFLAGS)" CC="$(TOOLCC)" CFLAGS="$(TOOLCFLAGS)"
 
 sdisklabel/%:
-	make -C sdisklabel $* CPPFLAGS="$(CPPFLAGS)" CC="$(HOSTCC)" CFLAGS="$(HOSTCFLAGS)"
+	make -C sdisklabel $* CPPFLAGS="$(CPPFLAGS)" CC="$(TOOLCC)" CFLAGS="$(TOOLCFLAGS)"
 
 vmlinux.nh: $(VMLINUX) tools/objstrip
 	tools/objstrip -vb $(VMLINUX) vmlinux.nh
