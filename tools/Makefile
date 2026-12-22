@@ -1,3 +1,6 @@
+HOSTCC		?= gcc
+HOSTCFLAGS	?= -g -O2 -Wall
+
 override CFLAGS += -I. -I../include $(CPPFLAGS)
 override PGMS += e2writeboot isomarkboot abootconf elfencap objstrip
 
@@ -15,6 +18,10 @@ clean:
 # so build a copy here rather than linking the bootloader's object.
 isolib.o:	../lib/isolib.c
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+# objstrip runs during the build, so build it for the build machine.
+objstrip:	objstrip.c
+	$(HOSTCC) $(HOSTCFLAGS) -I. -I../include $(CPPFLAGS) -o $@ $<
 
 isomarkboot:	isomarkboot.o isolib.o
 e2writeboot:	e2writeboot.o e2lib.o bio.o
