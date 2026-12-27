@@ -69,7 +69,7 @@ static char *diblkbuf;
 static int cached_tiblkno = -1;
 static char *tiblkbuf;
 static long dev = -1;
-static long partition_offset;
+static int64_t partition_offset;
 static unsigned int group_desc_size = 0;
 
 static struct inode_table_entry {
@@ -157,7 +157,7 @@ static int ext2_mount(long bdev, long p_offset, long quiet)
 {
 	long sb_block = 1;
 	long sb_offset;
-	long gdt_start;
+	int64_t gdt_start;
 	size_t gds_bytes;
 	int i;
 
@@ -365,7 +365,7 @@ static struct ext2_inode *ext2_iget(int ino)
 	struct ext2_inode *ip;
 	struct inode_table_entry *itp = 0;
 	int group;
-	long offset;
+	int64_t offset;
 
 	ip = 0;
 	for (i = 0; i < MAX_OPEN_FILES; i++) {
@@ -389,14 +389,14 @@ static struct ext2_inode *ext2_iget(int ino)
 	printf("group is %d\n", group);
 #endif
 	offset = partition_offset
-		+ ((long) gds[group].bg_inode_table * (long)ext2fs.blocksize)
+		+ ((int64_t) gds[group].bg_inode_table * ext2fs.blocksize)
 		+ (((ino - 1) % EXT2_INODES_PER_GROUP(&sb))
 		   * EXT2_INODE_SIZE(&sb));
 #ifdef DEBUG_EXT2
 	printf("ext2_iget: reading %ld bytes at offset %ld "
 	       "(%ld + (%d * %d) + ((%d) %% %d) * %d) "
 	       "(inode %d -> table %d)\n",
-	       sizeof(struct ext2_inode), offset, partition_offset,
+	       (long)sizeof(struct ext2_inode), (long)offset, (long)partition_offset,
 	       gds[group].bg_inode_table, ext2fs.blocksize,
 	       ino - 1, EXT2_INODES_PER_GROUP(&sb), EXT2_INODE_SIZE(&sb),
 	       ino, (int) (itp - inode_table));
@@ -442,13 +442,13 @@ static void ext2_iput(struct ext2_inode *ip)
  */
 static int ext2_read_indirect(int blkno, int *cached, char *buf, const char *what)
 {
-	unsigned long offset;
+	int64_t offset;
 
 	if (*cached == blkno) {
 		return 0;
 	}
 
-	offset = partition_offset + (long) blkno * (long) ext2fs.blocksize;
+	offset = partition_offset + (int64_t) blkno * ext2fs.blocksize;
 	if (cons_read(dev, buf, ext2fs.blocksize, offset) != ext2fs.blocksize) {
 		printf("ext2_blkno: err reading %s blk\n", what);
 		return -1;
@@ -646,7 +646,8 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 		struct ext4_extent *ext = NULL;
 		uint32_t first, len;
 		long within, can_read;
-		long ee_start, phys_blk, offset, nbytes, got;
+		int64_t ee_start, phys_blk, offset;
+		long nbytes, got;
 		int i;
 
 		/* Find the extent that covers cur_blk */
@@ -699,7 +700,7 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 			can_read = blocks_left;
 
 		/* Calculate physical start block of this chunk */
-		ee_start = ((long) ext->ee_start_hi << 32) + ext->ee_start_lo;
+		ee_start = ((int64_t) ext->ee_start_hi << 32) + ext->ee_start_lo;
 		phys_blk = ee_start + within;
 
 		offset = partition_offset + phys_blk * ext2fs.blocksize;
@@ -723,7 +724,8 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 
 static int ext2_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buffer)
 {
-	long dev_blkno, ncontig, offset, nbytes, tot_bytes;
+	int64_t offset;
+	long dev_blkno, ncontig, nbytes, tot_bytes;
 
 	if (ip->i_flags & EXT4_EXTENTS_FL) {
 		printf("ext2_breadi: This function does not handle ext4 extents\n");
@@ -753,10 +755,10 @@ static int ext2_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 			memset(buffer, 0, nbytes);
 		} else {
 			/* Read it for real */
-			offset = partition_offset + (long) dev_blkno* (long) ext2fs.blocksize;
+			offset = partition_offset + (int64_t) dev_blkno * ext2fs.blocksize;
 #ifdef DEBUG_EXT2
 			printf("ext2_bread: reading %ld bytes at offset %ld\n",
-			       nbytes, offset);
+			       nbytes, (long)offset);
 #endif
 			if (cons_read(dev, buffer, nbytes, offset)
 			    != nbytes)

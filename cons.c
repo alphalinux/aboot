@@ -104,7 +104,7 @@ cons_close(long dev)
 
 
 long
-cons_read(long dev, void *buf, long count, long offset)
+cons_read(long dev, void *buf, long count, int64_t offset)
 {
 	static char readbuf[SECT_SIZE];		/* minimize frame size */
 
