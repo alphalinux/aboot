@@ -108,9 +108,9 @@ typedef struct xfs_dir3_block_tail {
 
 
 static int
-devread(long sector, long start, long length, void *buf)
+devread(xfs_daddr_t sector, long start, long length, void *buf)
 {
-       long pos;
+       int64_t pos;
 
        /*
         * agb2daddr() returns -1 for a block pointer the superblock's own
@@ -118,17 +118,19 @@ devread(long sector, long start, long length, void *buf)
         * here, so this is where it has to stop: turning it into an offset
         * would read from somewhere well before the partition.
         */
-       if (sector < 0 || start < 0 || length < 0) {
+       if (sector < 0 || start < 0 || length < 0 || partition_offset < 0 ||
+           start > INT64_MAX - partition_offset ||
+           sector > (INT64_MAX - partition_offset - start) / SECT_SIZE) {
                printf("xfs: refusing read of %ld bytes at sector %ld+%ld\n",
-                      length, sector, start);
+                      length, (long)sector, start);
                return -1;
        }
 
        pos = sector * SECT_SIZE;
-       pos += partition_offset + start;
+       pos += (int64_t)partition_offset + start;
 #ifdef DEBUG_XFS2
        printf("Reading %ld bytes, starting at sector %ld, disk offset %ld\n",
-               length, sector, pos);
+               length, (long)sector, (long)pos);
 #endif
        return cons_read(dev, buf, length, pos);
 }
