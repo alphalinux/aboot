@@ -582,50 +582,62 @@ static int ext2_blkno(struct ext2_inode *ip, int blkoff)
 	return -1;
 }
 
+/*
+ * Find the leaf containing a logical block. Walk down from the inode for
+ * each run, so a read spanning several leaves needs just one scratch
+ * block. Reuse the indirect-block buffer, never the directory buffer.
+ */
+static struct ext4_extent_header *
+ext4_leaf(struct ext2_inode *ip, uint32_t logical)
+{
+	struct ext4_extent_header *hdr = (void *)ip->i_block;
+	unsigned int size = sizeof(ip->i_block);
+	unsigned int depth = hdr->eh_depth;
+
+	if (depth > 5)
+		return NULL;
+	for (;;) {
+		struct ext4_extent_idx *idx;
+		unsigned int n = hdr->eh_entries, i;
+		uint32_t child;
+		int64_t offset;
+
+		if (hdr->eh_magic != EXT4_EXT_MAGIC || hdr->eh_depth != depth ||
+		    !n || n > hdr->eh_max ||
+		    hdr->eh_max > (size - sizeof(*hdr)) / sizeof(*idx))
+			return NULL;
+		if (!depth)
+			return hdr;
+
+		idx = (void *)(hdr + 1);
+		/* A hole may precede the first extent. Use the first leaf
+		 * in that case, just as for an inline extent list.
+		 */
+		for (i = 1; i < n && idx[i].ei_block <= logical; i++)
+			;
+		child = idx[i-1].ei_leaf_lo;
+		if (idx[i-1].ei_leaf_hi || !child || child >= sb.s_blocks_count)
+			return NULL;
+
+		cached_iblkno = -1;
+		size = ext2fs.blocksize;
+		offset = partition_offset + (int64_t)child * size;
+		if (cons_read(dev, iblkbuf, size, offset) != size)
+			return NULL;
+		hdr = (void *)iblkbuf;
+		depth--;
+	}
+}
+
 static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buffer)
 {
 	struct ext4_extent_header *hdr;
 	struct ext4_extent *ext_base;
-	int entries, maxentries;
+	int entries;
 	long cur_blk;			/* logical block we are at */
 	long blocks_left;		/* blocks still to read */
 	char *bufp = buffer;
 	long tot_bytes = 0;
-
-	hdr = (struct ext4_extent_header *)&ip->i_block[0];
-
-	if (hdr->eh_magic != EXT4_EXT_MAGIC) {
-		printf("ext4_breadi: Extent header magic wrong.\n");
-		return -1;
-	}
-
-	/* For now we only handle leaf extents stored inline in the inode. */
-	if (hdr->eh_depth != 0) {
-		printf("ext4_breadi: Extent tree depth %d not supported.\n",
-		       hdr->eh_depth);
-		return -1;
-	}
-
-	/*
-	 * eh_entries comes off the disk.  The inline extent area is
-	 * i_block[] minus the header, so anything larger than that walks out
-	 * of the inode and into whatever the inode table holds next.
-	 */
-	maxentries = (sizeof(ip->i_block) - sizeof(*hdr))
-		     / sizeof(struct ext4_extent);
-	if (hdr->eh_max && hdr->eh_max < maxentries)
-		maxentries = hdr->eh_max;
-
-	entries = hdr->eh_entries;
-	if (entries <= 0) {
-		printf("ext4_breadi: No extents.\n");
-		return -1;
-	}
-	if (entries > maxentries) {
-		printf("ext4_breadi: %d extents exceeds the %d that fit"
-		       " inline.\n", entries, maxentries);
-		return -1;
-	}
 
 	/* Honor the file size the way ext2_breadi() does */
 	if ((blkno + nblks) * ext2fs.blocksize > ip->i_size) {
@@ -639,9 +651,6 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 	cur_blk = blkno;
 	blocks_left = nblks;
 
-	/* Extents start right after the header in i_block[] */
-	ext_base = (struct ext4_extent *)((char *)hdr + sizeof(*hdr));
-
 	while (blocks_left > 0) {
 		struct ext4_extent *ext = NULL;
 		uint32_t first, len;
@@ -649,6 +658,14 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 		int64_t ee_start, phys_blk, offset;
 		long nbytes, got;
 		int i;
+
+		hdr = ext4_leaf(ip, cur_blk);
+		if (!hdr) {
+			printf("ext4_breadi: failed to read extent tree\n");
+			return -1;
+		}
+		entries = hdr->eh_entries;
+		ext_base = (void *)(hdr + 1);
 
 		/* Find the extent that covers cur_blk */
 		for (i = 0; i < entries; i++) {
@@ -673,7 +690,7 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 				continue;
 
 			if ((uint32_t) cur_blk >= first
-			    && (uint32_t) cur_blk < first + len) {
+			    && (uint32_t) cur_blk - first < len) {
 				if (e->ee_len > EXT_INIT_MAX_LEN) {
 					printf("ext4_breadi: uninitialized"
 					       " extent at block %u.\n",
@@ -686,9 +703,15 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 		}
 
 		if (!ext) {
-			printf("ext4_breadi: logical block %ld not in any"
-			       " extent.\n", cur_blk);
-			return -1;
+			/* A sparse file has no extent for a hole. A failure
+			 * reading the tree has already returned an error.
+			 */
+			memset(bufp, 0, ext2fs.blocksize);
+			bufp += ext2fs.blocksize;
+			tot_bytes += ext2fs.blocksize;
+			cur_blk++;
+			blocks_left--;
+			continue;
 		}
 
 		first = ext->ee_block;
@@ -702,6 +725,8 @@ static int ext4_breadi(struct ext2_inode *ip, long blkno, long nblks, char *buff
 		/* Calculate physical start block of this chunk */
 		ee_start = ((int64_t) ext->ee_start_hi << 32) + ext->ee_start_lo;
 		phys_blk = ee_start + within;
+		if (phys_blk + can_read > sb.s_blocks_count)
+			return -1;
 
 		offset = partition_offset + phys_blk * ext2fs.blocksize;
 		nbytes = can_read * ext2fs.blocksize;
