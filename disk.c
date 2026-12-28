@@ -28,6 +28,7 @@
 #include "config.h"
 #include "aboot.h"
 #include "bootfs.h"
+#include "bootconf.h"
 #include "cons.h"
 #include "disklabel.h"
 #include "utils.h"
@@ -392,139 +393,6 @@ list_directory (const struct bootfs *fs, char *dir)
 	(*fs->close)(fd);
 }
 
-int
-open_config_file(const struct bootfs *fs)
-{
-	static const char *configs[] = {
-		"/etc/aboot.conf",
-		"/aboot.conf",
-		"/etc/aboot.cfg",
-		"/aboot.cfg"
-	};
-	const int nconfigs = sizeof(configs) / sizeof(configs[0]);
-	int i, fd = -1;
-
-	for (i = 0; i < nconfigs; i++) {
-		fd = (*fs->open)(configs[i]);
-		if (fd >= 0)
-			break;
-	}
-	return fd;
-}
-
-void
-print_config_file (const struct bootfs *fs)
-{
-	int fd, nread, blkno = 0;
-	char *buf;
-
-	fd = open_config_file(fs);
-	if (fd < 0) {
-		printf("%s: file not found\n", CONFIG_FILE);
-		return;
-	}
-	buf = malloc(fs->blocksize + 1);
-	if (!buf) {
-		printf("aboot: malloc failed!\n");
-		return;
-	}
-	do {
-		nread = (*fs->bread)(fd, blkno++, 1, buf);
-		buf[nread] = '\0';
-		printf("%s", buf);
-	} while (nread > 0);
-	(*fs->close)(fd);
-}
-
-
-int
-get_default_args (const struct bootfs *fs, char *str, int num)
-{
-	int fd, nread, state, line, blkno = 0;
-	char *buf, *d, *p;
-
-	*str = '\0';
-	fd = open_config_file(fs);
-	if (fd < 0) {
-		printf("%s: file not found\n", CONFIG_FILE);
-		return -1;
-	}
-	buf = malloc(fs->blocksize);
-	if (!buf) {
-		printf("aboot: malloc failed!\n");
-		return -1;
-	}
-	d = str;
-	line = 1;
-	state = 2;
-	do {
-		nread = (*fs->bread)(fd, blkno++, 1, buf);
-		p = buf;
-		while (p < buf + nread && *p && state != 5) {
-			switch (state) {
-			      case 0: /* ignore rest of line */
-			      case 1: /* in comment */
-				if (*p == '\n') state = 2;
-				break;
-
-			      case 2: /* after end of line */
-				line++;
-				if (*p == num) {
-					state = 3;	/* found it... */
-					break;
-				}
-				if (*p == '#') {
-					state = 1;	/* comment */
-					break;
-				}
-				if (*p == '-') {
-					state = 5;	/* end-of-file mark */
-					break;
-				}
-				state = 0;	/* ignore rest of line */
-				break;
-
-			      case 3: /* after matched number */
-				if (*p == ':') {
-					state = 4;	/* copy string */
-				} else {
-					state = 2;	/* ignore rest */
-					printf("aboot: syntax error in line "
-					       "%d: `:' expected\n", line);
-				}
-				break;
-
-			      case 4: /* copy until EOL */
-				if (*p == '\n') {
-					*d = 0;
-					state=5;
-				} else {
-					*d++ = *p;
-				}
-				break;
-
-			      default:
-				break;
-			}
-			p++;
-		}
-	} while (nread > 0 && state != 5);
-	(*fs->close)(fd);
-#ifdef DEBUG
-	printf("get_default done\n");
-#endif
-
-	if (state != 5) {
-		printf("aboot: could not find default config `%c'\n", num);
-		return -1;
-	}
-#ifdef DEBUG
-	printf("get_default_args(%s,%d)\n", str, num);
-#endif
-	return 0;
-}
-
-
 static void
 print_help(void)
 {
@@ -617,8 +485,10 @@ get_aboot_options (long dev)
 						continue;
 					}
 				}
-				if (get_default_args(fs, buf, preset) >= 0)
+				if (!read_preset(fs, preset, buf, sizeof(buf), extra_args))
 					break;
+				printf("aboot: cannot use preset %c in %s\n",
+				       preset, CONFIG_FILE);
 
 				/* Doh, keep on going */
 				preset = 0;
@@ -626,6 +496,7 @@ get_aboot_options (long dev)
 			}
 
 			/* Otherwise, clear out kernel_args and prompt the user */
+			extra_args = NULL;
 			kernel_args[0] = 0;
 			if (first) {
 				printf("Welcome to aboot " ABOOT_VERSION "\n");
@@ -671,7 +542,8 @@ get_aboot_options (long dev)
 						continue;
 					}
 				}
-				print_config_file(fs);
+				if (list_presets(fs) < 0)
+					printf("aboot: cannot read %s\n", CONFIG_FILE);
 				break;
 			case 'd':
 				if (!fs) {
@@ -728,14 +600,8 @@ get_aboot_options (long dev)
 			}
 		}
 
-		/* if we have extra args, append them to buf */
-		if (extra_args) {
-			p=buf; while (p && *p) p++;
-			*p++=' ';
-			strcpy(p, extra_args);
-		}
-
-		/* split on space into kernel + args */
+		/* Any extra arguments are now part of buf. */
+		kernel_args[0] = 0;
 		p = strchr(buf, ' ');
 		if (p) {
 			/* skip past leading whitespace */

@@ -1,6 +1,8 @@
 #ifndef cons_h
 #define cons_h
 
+#include <stdint.h>
+
 extern long cons_dev;		/* console device */
 
 long dispatch(long proc, ...);
@@ -22,7 +24,7 @@ long cons_getenv(long index, char *envval, long maxlen);
 long cons_puts(const char *str, long len);
 long cons_open(const char *devname);
 long cons_close(long dev);
-long cons_read(long dev, void *buf, long count, long offset);
+long cons_read(long dev, void *buf, long count, int64_t offset);
 void cons_putchar(char c);
 int cons_getchar(void);
 void cons_open_console(void);
